@@ -1,0 +1,29 @@
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: namespace-payment-viewer-role
+  namespace: payment
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "pods/log", "pods/portforward", "pods/exec", "services", "configmaps", "secrets"]
+    verbs: ["get", "list"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets", "statefulsets", "daemonsets"]
+    verbs: ["get", "list"]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: namespace-payment-rolebinding
+  namespace: payment
+subjects:
+  - kind: User
+    name: "payment@kexue.com"
+    apiGroup: rbac.authorization.k8s.io
+roleRef:
+  kind: Role
+  name: namespace-payment-viewer-role
+  apiGroup: rbac.authorization.k8s.io

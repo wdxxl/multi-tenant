@@ -1,0 +1,103 @@
+# ── Default-Deny Network Policy ───────────────────────────────────────────────
+#
+# Design principles (defense in depth):
+#   1. First apply default-deny to all namespaces (reject all traffic not explicitly allowed)
+#   2. Then open selectively: intra-namespace communication, allow Prometheus scraping
+#   3. The payment external isolation policy in 04_network.yaml is layered on top of this
+#
+# Apply order: apply this file first, then apply 04_network.yaml
+#   kubectl --context=eks-kexue apply -f ./08_default_deny_network.yaml
+#   kubectl --context=eks-kexue apply -f ./04_network.yaml
+#
+# Requires VPC CNI Network Policy to be enabled (see notes in 01_✅_test_kustomization.md)
+
+---
+# developer: deny all ingress traffic by default
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: developer
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+
+---
+# developer: allow pods within the namespace to communicate with each other (intra-namespace service calls)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-intra-namespace
+  namespace: developer
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector: {}
+
+---
+# developer: allow Prometheus from monitoring namespace to scrape metrics
+# kube-prometheus-stack is deployed in monitoring namespace by default
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-prometheus-scrape
+  namespace: developer
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+
+---
+# payment: deny all ingress traffic by default
+# Note: payment-network-policy in 04_network.yaml is layered on top of this,
+#       allowing only access from within the payment namespace
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: payment
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+
+---
+# payment: allow intra-namespace communication
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-intra-namespace
+  namespace: payment
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector: {}
+
+---
+# payment: allow Prometheus scraping (monitoring namespace → payment namespace)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-prometheus-scrape
+  namespace: payment
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring

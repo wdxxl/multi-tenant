@@ -1,0 +1,241 @@
+# ── Observability: Probe + PrometheusRule ─────────────────────────────────────
+#
+# Prerequisites: cluster has kube-prometheus-stack installed (including Prometheus Operator,
+#                kube-state-metrics, blackbox-exporter)
+#
+#   helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+#   helm install prometheus prometheus-community/kube-prometheus-stack \
+#     -n monitoring --create-namespace \
+#     --set prometheus-node-exporter.enabled=true \
+#     --set prometheusOperator.enabled=true
+#
+# Monitoring architecture:
+#   Blackbox Exporter (in monitoring namespace)
+#     → sends HTTP request every 30s → payment/developer service
+#     → records probe_success (0/1) and probe_duration_seconds
+#   kube-state-metrics → records kube_deployment_status_replicas_available
+#   PrometheusRule → triggers alerts based on above metrics
+#
+# kubectl --context=eks-kexue apply -f ./09_monitoring.yaml
+
+---
+# Blackbox HTTP probe: payment service
+# probe_success=1 means HTTP 2xx; =0 means failure
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: payment-http-probe
+  namespace: monitoring
+  labels:
+    release: prometheus
+spec:
+  jobName: payment-http
+  interval: 30s
+  module: http_2xx
+  prober:
+    url: prometheus-prometheus-blackbox-exporter.monitoring.svc.cluster.local:9115
+  targets:
+    staticConfig:
+      static:
+        - http://my-payment-hello-world-service.payment.svc.cluster.local:5000
+      labels:
+        namespace: payment
+        team: payment
+        slo_tier: "critical"
+
+---
+# Blackbox HTTP probe: developer service
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: developer-http-probe
+  namespace: monitoring
+  labels:
+    release: prometheus
+spec:
+  jobName: developer-http
+  interval: 30s
+  module: http_2xx
+  prober:
+    url: prometheus-prometheus-blackbox-exporter.monitoring.svc.cluster.local:9115
+  targets:
+    staticConfig:
+      static:
+        - http://my-developer-hello-world-service.developer.svc.cluster.local:5000
+      labels:
+        namespace: developer
+        team: developer
+        slo_tier: "standard"
+
+---
+# SLO alert rules
+# SLO definitions:
+#   payment:   99.9% availability (error budget = 43 min/30d), p99 latency < 200ms
+#   developer: 99.0% availability (error budget = 7.2 hr/30d), no latency SLO
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: multi-tenant-slo-rules
+  namespace: monitoring
+  labels:
+    release: prometheus
+spec:
+  groups:
+
+    # ── payment: availability SLO (99.9%) ────────────────────────────────────
+    - name: payment.slo.availability
+      rules:
+        # Helper recording rules: reduce repeated computation
+        - record: job:probe_success:avg1h
+          expr: avg_over_time(probe_success{job="payment-http"}[1h])
+          labels:
+            tenant: payment
+
+        - record: job:probe_success:avg6h
+          expr: avg_over_time(probe_success{job="payment-http"}[6h])
+          labels:
+            tenant: payment
+
+        # Fast burn: error rate > 2% over 1h; full daily error budget exhausted within 1 hour → page On-Call immediately
+        - alert: PaymentSLOFastBurn
+          expr: |
+            (1 - avg_over_time(probe_success{job="payment-http"}[1h])) > 0.02
+          for: 2m
+          labels:
+            severity: critical
+            tenant: payment
+            slo: availability
+          annotations:
+            summary: "Payment SLO fast burn — page On-Call immediately"
+            description: |
+              Payment error rate over the past 1 hour: {{ $value | humanizePercentage }}.
+              Exceeds fast-burn threshold of 2%. At this rate, the full daily error budget will be exhausted within 1 hour.
+              SLO: 99.9% availability (error budget = 43 min/30d)
+            runbook_url: "https://wiki.internal/runbooks/payment-slo-burn"
+
+        # Slow burn: error rate consistently > 0.5% over 6h → warning, no page
+        - alert: PaymentSLOSlowBurn
+          expr: |
+            (1 - avg_over_time(probe_success{job="payment-http"}[6h])) > 0.005
+          for: 15m
+          labels:
+            severity: warning
+            tenant: payment
+            slo: availability
+          annotations:
+            summary: "Payment SLO slow burn — investigate root cause"
+            description: |
+              Payment error rate over the past 6 hours: {{ $value | humanizePercentage }}.
+              Above normal levels. Not urgent at this time, but investigation is needed.
+            runbook_url: "https://wiki.internal/runbooks/payment-slo-burn"
+
+    # ── payment: latency SLO (p99 < 200ms) ──────────────────────────────────
+    - name: payment.slo.latency
+      rules:
+        - alert: PaymentHighLatency
+          expr: |
+            probe_duration_seconds{job="payment-http"} > 0.2
+          for: 5m
+          labels:
+            severity: warning
+            tenant: payment
+            slo: latency
+          annotations:
+            summary: "Payment latency exceeds SLO threshold of 200ms"
+            description: |
+              Current payment response time: {{ $value | humanizeDuration }}.
+              Exceeds SLO threshold of 200ms.
+            runbook_url: "https://wiki.internal/runbooks/payment-high-latency"
+
+    # ── developer: availability SLO (99.0%) ─────────────────────────────────
+    - name: developer.slo.availability
+      rules:
+        - alert: DeveloperSLOBreach
+          expr: |
+            (1 - avg_over_time(probe_success{job="developer-http"}[1h])) > 0.05
+          for: 10m
+          labels:
+            severity: warning
+            tenant: developer
+            slo: availability
+          annotations:
+            summary: "Developer namespace availability degraded"
+            description: |
+              Developer error rate over the past 1 hour: {{ $value | humanizePercentage }}.
+              Exceeds SLO threshold of 1%.
+            runbook_url: "https://wiki.internal/runbooks/developer-slo"
+
+    # ── Resource quota alerts (noisy neighbor prevention) ───────────────────
+    - name: multi-tenant.resource-quota
+      rules:
+        - alert: NamespaceQuotaNearLimit
+          expr: |
+            (
+              kube_resourcequota{type="used"}
+              / on(namespace, resource) kube_resourcequota{type="hard"}
+            ) > 0.9
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Namespace {{ $labels.namespace }} quota usage exceeds 90%"
+            description: |
+              {{ $labels.namespace }} usage of {{ $labels.resource }}:
+              {{ $value | humanizePercentage }}, approaching quota limit.
+              May affect new Pod scheduling. Contact the tenant admin to scale up or clean up.
+
+    # ── Deployment replica alerts ────────────────────────────────────────────
+    - name: multi-tenant.deployment
+      rules:
+        # payment deployment has no available replicas → complete service outage
+        - alert: PaymentDeploymentDown
+          expr: |
+            kube_deployment_status_replicas_available{
+              namespace="payment",
+              deployment="my-payment-hello-world"
+            } == 0
+          for: 1m
+          labels:
+            severity: critical
+            tenant: payment
+          annotations:
+            summary: "Payment deployment has no available replicas — complete service outage"
+            description: |
+              my-payment-hello-world has no available replicas in the payment namespace.
+              Immediate action: kubectl rollout status/undo deployment/my-payment-hello-world -n payment
+            runbook_url: "https://wiki.internal/runbooks/payment-deployment-down"
+
+        # developer deployment has no available replicas → notify but not urgent
+        - alert: DeveloperDeploymentDown
+          expr: |
+            kube_deployment_status_replicas_available{
+              namespace="developer",
+              deployment="my-developer-hello-world"
+            } == 0
+          for: 5m
+          labels:
+            severity: warning
+            tenant: developer
+          annotations:
+            summary: "Developer deployment has no available replicas"
+            description: |
+              my-developer-hello-world has no available replicas in the developer namespace.
+            runbook_url: "https://wiki.internal/runbooks/developer-deployment-down"
+
+    # ── Auth0 / OIDC authentication alerts ──────────────────────────────────
+    - name: multi-tenant.auth
+      rules:
+        # APIServer 401 error rate spikes → possible OIDC outage (all developers cannot log in)
+        - alert: KubernetesAuthFailureSpike
+          expr: |
+            rate(apiserver_request_total{code="401"}[5m]) > 1
+          for: 3m
+          labels:
+            severity: warning
+          annotations:
+            summary: "APIServer 401 error rate anomaly — possible OIDC outage"
+            description: |
+              APIServer 401 error rate over the past 5 minutes: {{ $value | humanize }}/s.
+              Possible Auth0 OIDC service outage preventing developers from authenticating via kubelogin.
+              Emergency response: use break-glass kubeconfig (stored in AWS Secrets Manager).
+            runbook_url: "https://wiki.internal/runbooks/oidc-failure"

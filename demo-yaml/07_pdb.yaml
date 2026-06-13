@@ -1,0 +1,36 @@
+# ── PodDisruptionBudget ───────────────────────────────────────────────────────
+#
+# Purpose: during node maintenance (drain) and rolling upgrades, Kubernetes respects PDB limits,
+#          guaranteeing at least N replicas are online to prevent complete service interruption.
+#
+# Prerequisite: payment Deployment needs replicas >= 2 for PDB to have real protection effect.
+#               First change the replicas of my-payment-hello-world in 03_dep_service.yaml to 2.
+#
+# kubectl --context=eks-kexue apply -f ./07_pdb.yaml
+
+---
+# payment: core business; keep at least 1 replica online
+# Effect: when draining a node, if only 1 payment pod remains, drain will wait
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: payment-pdb
+  namespace: payment
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: http-echo
+
+---
+# developer: dev environment; allows full interruption (does not block node maintenance/upgrades)
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: developer-pdb
+  namespace: developer
+spec:
+  maxUnavailable: "100%"
+  selector:
+    matchLabels:
+      app: http-echo

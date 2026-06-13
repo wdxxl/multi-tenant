@@ -1,0 +1,118 @@
+# ── Internal Services (Corporate VPN Access) ──────────────────────────────────
+#
+# Scenario: services in the payment namespace are exposed only to the corporate internal network (via VPN),
+#           not to the public internet. The same applies to services in the developer namespace.
+#
+# Architecture:
+#   Corporate User → AWS Client VPN → VPC Private Subnet
+#                 → Internal ALB (no public IP) → payment pods
+#
+# Prerequisites:
+#   1. AWS Load Balancer Controller already installed
+#      helm install aws-load-balancer-controller eks/aws-load-balancer-controller \
+#        -n kube-system --set clusterName=eks-kexue
+#   2. terraform/05_client_vpn/ already applied (Client VPN Endpoint created)
+#
+# Apply:
+#   kubectl --context=eks-kexue apply -f ./10_internal_ingress.yaml
+
+---
+# payment internal Service (LoadBalancer type, annotated as internal)
+# Creates an NLB with private IP only (no public IP assigned)
+apiVersion: v1
+kind: Service
+metadata:
+  name: payment-internal-lb
+  namespace: payment
+  annotations:
+    # Key annotation: scheme=internal → ALB/NLB is created only in private subnets, no public exposure
+    service.beta.kubernetes.io/aws-load-balancer-type: "external"
+    service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: "ip"
+    service.beta.kubernetes.io/aws-load-balancer-scheme: "internal"
+    service.beta.kubernetes.io/aws-load-balancer-name: "payment-internal-nlb"
+    # Specify deployment to private subnets (matching the subnets in terraform/01_network)
+    service.beta.kubernetes.io/aws-load-balancer-subnets: "wdxxl_virginia_private_1a_1,wdxxl_virginia_private_1b_1"
+spec:
+  type: LoadBalancer
+  selector:
+    app: http-echo
+  ports:
+    - name: http
+      protocol: TCP
+      port: 80
+      targetPort: 5000
+
+---
+# developer internal Service (same as above, for internal tools/CI system access)
+apiVersion: v1
+kind: Service
+metadata:
+  name: developer-internal-lb
+  namespace: developer
+  annotations:
+    service.beta.kubernetes.io/aws-load-balancer-type: "external"
+    service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: "ip"
+    service.beta.kubernetes.io/aws-load-balancer-scheme: "internal"
+    service.beta.kubernetes.io/aws-load-balancer-name: "developer-internal-nlb"
+    service.beta.kubernetes.io/aws-load-balancer-subnets: "wdxxl_virginia_private_1a_1,wdxxl_virginia_private_1b_1"
+spec:
+  type: LoadBalancer
+  selector:
+    app: http-echo
+  ports:
+    - name: http
+      protocol: TCP
+      port: 80
+      targetPort: 5000
+
+---
+# NetworkPolicy patch: allow Internal NLB health checks and traffic forwarding to reach payment pods
+#
+# Reason: NLB traffic source IPs are the node IPs of VPC private subnets (26.119.128.0/20, 26.119.144.0/20),
+#         which are outside the K8s pod network; podSelector/namespaceSelector cannot match them;
+#         ipBlock must be used to allow them.
+#
+# Works in conjunction with the default-deny in 08_default_deny_network.yaml.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-internal-nlb
+  namespace: payment
+spec:
+  podSelector:
+    matchLabels:
+      app: http-echo
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        # Private subnet 1a (source of NLB node IPs)
+        - ipBlock:
+            cidr: 26.119.128.0/20
+        # Private subnet 1b
+        - ipBlock:
+            cidr: 26.119.144.0/20
+      ports:
+        - port: 5000
+
+---
+# developer namespace: same as above
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-internal-nlb
+  namespace: developer
+spec:
+  podSelector:
+    matchLabels:
+      app: http-echo
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - ipBlock:
+            cidr: 26.119.128.0/20
+        - ipBlock:
+            cidr: 26.119.144.0/20
+      ports:
+        - port: 5000

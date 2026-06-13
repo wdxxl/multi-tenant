@@ -1,0 +1,70 @@
+## # requests = limits → Guaranteed QoS
+## nodeSelector by Team Tag
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: my-developer-test-noisy
+  namespace: developer  # <-- Specify your target namespace here
+  labels:
+    app: http-echo
+spec:
+  selector:
+    matchLabels:
+      app: http-echo
+  template:
+    metadata:
+      labels:
+        app: http-echo
+    spec:
+      nodeSelector:
+        team: developer
+      containers:
+        - name: http-echo
+          image: hashicorp/http-echo
+          args:
+            - "-text=Hello, World!"
+            - "-listen=:5000"
+          ports:
+            - containerPort: 5000
+          resources:
+            limits:
+              cpu: 50m
+              memory: 128Mi
+            requests:
+              cpu: 50m
+              memory: 128Mi
+
+---
+## # requests = limits → Guaranteed QoS
+## nodeSelector by Team Tag
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: my-developer-test-noisy2
+  namespace: developer  # <-- Specify your target namespace here
+  labels:
+    app: http-echo
+spec:
+  selector:
+    matchLabels:
+      app: http-echo
+  template:
+    metadata:
+      labels:
+        app: http-echo
+    spec:
+      nodeSelector:
+        team: developer
+      tolerations:
+        - effect: NoSchedule
+          key: tenant
+          operator: Equal
+          value: noisy
+      containers:
+        - name: http-echo
+          image: hashicorp/http-echo
+          args:
+            - "-text=Hello, World!"
+            - "-listen=:5000"
+          ports:
+            - containerPort: 5000

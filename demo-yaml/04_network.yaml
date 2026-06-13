@@ -1,0 +1,31 @@
+## payment network policy only can be access by it's own namespace
+## Need CNI enabled
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: payment-network-policy
+  namespace: payment
+spec:
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              team: payment
+      ports:
+        - port: 5000
+  podSelector:
+    matchLabels:
+      app: http-echo
+  policyTypes:
+    - Ingress
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: curl-pod
+  namespace: payment
+spec:
+  containers:
+    - name: curl
+      image: curlimages/curl:latest
+      command: ["sleep", "3600"]

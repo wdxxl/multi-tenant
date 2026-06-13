@@ -1,0 +1,14 @@
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  labels:
+    team: developer
+  name: developer
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  labels:
+    team: payment
+  name: payment

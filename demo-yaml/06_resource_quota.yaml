@@ -1,0 +1,84 @@
+# ── ResourceQuota + LimitRange ────────────────────────────────────────────────
+#
+# Design principles:
+#   - developer namespace is a dev/test environment; given generous quotas to allow fast iteration
+#   - payment namespace is core business; given strict and independent quotas to prevent resource contention
+#   - LimitRange ensures every Pod must declare resources, preventing BestEffort QoS Pods
+#     from consuming unlimited node resources (works together with the Guaranteed QoS strategy in 05_noisy.yaml)
+#
+# Apply order: after namespace.yaml, before other resources
+# kubectl --context=eks-kexue apply -f ./06_resource_quota.yaml
+
+---
+# developer: dev environment quota
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: developer-quota
+  namespace: developer
+spec:
+  hard:
+    requests.cpu: "2"
+    requests.memory: 2Gi
+    limits.cpu: "4"
+    limits.memory: 4Gi
+    pods: "20"
+    count/deployments.apps: "10"
+    count/services: "10"
+
+---
+# developer: containers without declared resources get default values injected automatically, eliminating BestEffort Pods
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: developer-limitrange
+  namespace: developer
+spec:
+  limits:
+    - type: Container
+      default:
+        cpu: 100m
+        memory: 128Mi
+      defaultRequest:
+        cpu: 50m
+        memory: 64Mi
+      max:
+        cpu: "1"
+        memory: 1Gi
+
+---
+# payment: core business; stricter quota, independently calculated and not shared with developer
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: payment-quota
+  namespace: payment
+spec:
+  hard:
+    requests.cpu: "1"
+    requests.memory: 1Gi
+    limits.cpu: "2"
+    limits.memory: 2Gi
+    pods: "10"
+    count/deployments.apps: "5"
+    count/services: "5"
+
+---
+# payment: container resource defaults (payment containers get more resources by default)
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: payment-limitrange
+  namespace: payment
+spec:
+  limits:
+    - type: Container
+      default:
+        cpu: 200m
+        memory: 256Mi
+      defaultRequest:
+        cpu: 100m
+        memory: 128Mi
+      max:
+        cpu: "1"
+        memory: 1Gi

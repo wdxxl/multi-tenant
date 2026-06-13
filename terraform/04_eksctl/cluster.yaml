@@ -1,0 +1,155 @@
+apiVersion: eksctl.io/v1alpha5
+kind: ClusterConfig
+
+metadata:
+  name: eks-kexue
+  region: us-east-1
+  version: "1.35"     #   version: auto     # Kubernetes version
+
+vpc:
+  id: vpc-08ea822b842da287c
+  clusterEndpoints:
+    privateAccess: true
+    publicAccess: true
+  publicAccessCIDRs: ["0.0.0.0/0"] # will tweak further using vpn ip address
+  subnets:
+    private:
+      us-east-1a: { id: subnet-06a5ee859e4090060 } # insufficient number of subnets, at least 2x public and/or 2x private subnets are required
+      us-east-1b: { id: subnet-01a7a49b2d28e214b }
+iam:
+  withOIDC: true
+
+# https://eksctl.io/usage/identity-providers/
+# EKS OIDC access — controls username/groups mapping for kubectl oidc-login
+# groups_claim must use namespaced URL format; Auth0 Action injects the claim as https://kexue.com/groups
+identityProviders:
+  - name: auth0
+    type: oidc
+    issuerURL: https://dev-z5dr5yp1265y7tvn.us.auth0.com/
+    clientID: HAkGJAYFeP1pUzxE5l1Whc2ZSAxLOCTE
+    usernameClaim: email
+    groupsClaim: https://kexue.com/groups
+    usernamePrefix: "-"
+
+addons:
+  - name: eks-pod-identity-agent
+    version: latest
+  - name: vpc-cni
+    version: latest
+    configurationValues: '{"enableNetworkPolicy": "true"}'
+    podIdentityAssociations:
+      - namespace: kube-system
+        serviceAccountName: aws-node
+        permissionPolicyARNs:
+          - arn:aws:iam::aws:policy/AmazonEKS_CNI_Policy
+
+# ==================== Switch to managedNodeGroups ====================
+managedNodeGroups:
+  - name: app1-amd64-1a-spot-1
+    amiFamily: AmazonLinux2023
+    instanceTypes: # ✅ Multiple instance types support Spot diversification
+      - t3.medium
+      - t3a.medium
+      - t3.large
+    minSize: 1
+    maxSize: 2
+    desiredCapacity: 1
+    volumeType: gp3
+    volumeSize: 100
+    volumeIOPS: 3000
+    volumeThroughput: 125
+    availabilityZones: ["us-east-1a"]
+    privateNetworking: true
+    spot: true                       # Enable Spot (managed nodegroup approach)
+    updateConfig:
+      maxUnavailable: 1
+    labels:
+      node-lifecycle: spot
+      intend: app1
+      nodegroup: app1-amd64-1a-spot-1
+    tags:
+      session-manager: kexue-session
+      k8s.io/cluster-autoscaler/node-template/label/node-lifecycle: spot  # ← k8s.io prefix
+      k8s.io/cluster-autoscaler/node-template/label/intend: app1           # ← k8s.io prefix
+    iam:
+      instanceRoleName: eksNodeGroup-app1-amd64-1a-spot-1
+      withAddonPolicies:
+        autoScaler: true
+        cloudWatch: true
+    ssh:
+      allow: true
+      publicKeyName: "wdxxl-virginia-internal-20260417"
+
+#  - name: app1-amd64-1a-spot-2
+#    amiFamily: AmazonLinux2023
+#    instanceTypes: # ✅ Multiple instance types support Spot diversification
+#      - t3.medium
+#      - t3a.medium
+#      - t3.large
+#    minSize: 1
+#    maxSize: 2
+#    desiredCapacity: 1
+#    volumeType: gp3
+#    volumeSize: 100
+#    volumeIOPS: 3000
+#    volumeThroughput: 125
+#    availabilityZones: ["us-east-1a"]
+#    privateNetworking: true
+#    spot: true                       # Enable Spot (managed nodegroup approach)
+#    updateConfig:
+#      maxUnavailable: 1
+#    labels:
+#      node-lifecycle: spot
+#      team: developer
+#      nodegroup: app1-amd64-1a-spot-2
+#    tags:
+#      session-manager: kexue-session
+#      k8s.io/cluster-autoscaler/node-template/label/node-lifecycle: spot  # ← k8s.io prefix
+#      k8s.io/cluster-autoscaler/node-template/label/team: developer           # ← k8s.io prefix
+#    iam:
+#      instanceRoleName: eksNodeGroup-app1-amd64-1a-spot-2
+#      withAddonPolicies:
+#        autoScaler: true
+#        cloudWatch: true
+#    ssh:
+#      allow: true
+#      publicKeyName: "wdxxl-virginia-internal-20260417"
+#
+#  - name: app1-amd64-1a-spot-3
+#    amiFamily: AmazonLinux2023
+#    instanceTypes: # ✅ Multiple instance types support Spot diversification
+#      - t3.medium
+#      - t3a.medium
+#      - t3.large
+#    minSize: 1
+#    maxSize: 2
+#    desiredCapacity: 1
+#    volumeType: gp3
+#    volumeSize: 100
+#    volumeIOPS: 3000
+#    volumeThroughput: 125
+#    availabilityZones: ["us-east-1a"]
+#    privateNetworking: true
+#    taints:
+#      - key: tenant
+#        value: noisy
+#        effect: NoSchedule
+#    spot: true                       # Enable Spot (managed nodegroup approach)
+#    updateConfig:
+#      maxUnavailable: 1
+#    labels:
+#      node-lifecycle: spot
+#      team: developer
+#      nodegroup: app1-amd64-1a-spot-3
+#    tags:
+#      session-manager: kexue-session
+#      k8s.io/cluster-autoscaler/node-template/label/node-lifecycle: spot  # ← k8s.io prefix
+#      k8s.io/cluster-autoscaler/node-template/label/team: developer           # ← k8s.io prefix
+#    iam:
+#      instanceRoleName: eksNodeGroup-app1-amd64-1a-spot-3
+#      withAddonPolicies:
+#        autoScaler: true
+#        cloudWatch: true
+#    ssh:
+#      allow: true
+#      publicKeyName: "wdxxl-virginia-internal-20260417"
